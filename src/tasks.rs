@@ -664,9 +664,12 @@ pub fn queue_path() -> PathBuf {
     util::state_dir().join("queue.md")
 }
 
-/// The tasks pinned in `text`: `- ` lines with something after the prefix.
+/// The tasks pinned in `text`: `- ` lines with something after the prefix. A byte order mark,
+/// which some Windows editors put at the start of a file, does not hide the first pin.
 pub fn queue_items(text: &str) -> Vec<String> {
-    text.lines()
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
         .filter_map(|l| l.trim().strip_prefix("- ").map(str::trim))
         .filter(|l| !l.is_empty())
         .map(str::to_string)
@@ -801,6 +804,15 @@ mod tests {
     fn queue_items_skip_blank_bullets() {
         let text = "- \n-\n- one\n  - two  \nnote\n-   \n";
         assert_eq!(queue_items(text), vec!["one", "two"]);
+    }
+
+    #[test]
+    fn a_queue_saved_with_a_byte_order_mark_keeps_its_first_pin() {
+        let text = "\u{feff}- fix the login loop\n- write the release notes\n";
+        assert_eq!(
+            queue_items(text),
+            vec!["fix the login loop", "write the release notes"]
+        );
     }
 
     #[test]
