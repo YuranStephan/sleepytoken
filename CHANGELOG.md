@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `sleepytoken config` shows the first pick the night will make: with `max_tasks = 2` and the default `first_pick` of 3, the budget line reads `2 tasks (first pick 2)`. Before, it said `(first pick 3)`, more tasks than the night allows.
 - A `[^...]` inside a code span in a Markdown note stays in the idea, so ``Support negated classes like `[^a-z]` in the glob matcher`` is read as written. Before, it was taken for a footnote reference and removed, which left two empty backticks. A footnote reference outside code is dropped as before.
 - Before, the report said an agent kept its morning reserve when it had no work left or its limit reset at or after wake time. It now says it had budget left or names the limit reset instead.
 - `[sources] exclude` skips named files and folders in Markdown, Org, repository note files, TODO comments and aider history, including through symlinks; `sleepytoken config` marks missing paths. Before, keeping a vault as a source meant its private folders were read too.
