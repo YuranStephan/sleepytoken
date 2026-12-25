@@ -53,13 +53,21 @@ pub fn read(path: &Path) -> Result<Vec<Question>, String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(format!("{}: {err}", path.display())),
     };
+    let text = without_bom(&text);
     if !text.lines().any(|line| line.trim() == TITLE) {
         return Ok(Vec::new());
     }
-    parse(&text).map_err(|err| format!("{}: {err}", path.display()))
+    parse(text).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// The text without the byte order mark some Windows tools put first, like PowerShell 5.1's
+/// `Set-Content -Encoding UTF8`, so the title line still reads as the title.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 pub fn parse(text: &str) -> Result<Vec<Question>, String> {
+    let text = without_bom(text);
     let mut out: Vec<Question> = Vec::new();
     // The field a continuation line belongs to, and the question it belongs to.
     let mut field: Option<Field> = None;
@@ -342,6 +350,18 @@ Answer: Leave it out, it already appears in the start line.
             second.answer.as_deref(),
             Some("Leave it out, it already appears in the start line.")
         );
+    }
+
+    #[test]
+    fn a_file_that_starts_with_a_byte_order_mark_still_has_its_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, format!("\u{feff}{FILE_TEXT}")).unwrap();
+        let questions = read(&path).unwrap();
+        assert_eq!(questions, parse(FILE_TEXT).unwrap());
+        assert!(blocking_open(&questions).is_some());
+        let text = answer(&std::fs::read_to_string(&path).unwrap(), "Q1", "Yes").unwrap();
+        assert_eq!(parse(&text).unwrap()[0].answer.as_deref(), Some("Yes"));
     }
 
     #[test]
