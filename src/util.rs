@@ -735,6 +735,15 @@ mod tests {
         assert_eq!(shell_path(&home.join("code").join("app")), "~/code/app");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_file_name_stays() {
+        let note = home().join(r"notes\draft.md");
+        assert_eq!(tilde(&note), r"~/notes\draft.md");
+        assert_eq!(expand(&tilde(&note)), note);
+        assert_eq!(shell_path(&note), r"~/'notes\draft.md'");
+    }
+
     #[test]
     fn slugs() {
         assert_eq!(slug("Build a Grok adapter!"), "build-a-grok-adapter");
