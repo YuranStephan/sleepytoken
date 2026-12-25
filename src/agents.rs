@@ -1425,7 +1425,8 @@ command = ["/bin/echo"]
     #[test]
     fn a_like_agent_keeps_the_builtin_command_limits_and_usage_reader() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("claude-work");
+        // An apostrophe in the folder, whatever the temp folder is called.
+        let dir = tmp.path().join("claude's work");
         let cfg = account(
             "claude-work",
             &format!("like = \"claude\"\nconfig_dir = '''{}'''", dir.display()),
