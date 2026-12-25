@@ -506,6 +506,27 @@ fn find_open_tag_end(tail: &str) -> Option<(usize, bool)> {
     None
 }
 
+/// The end of the first closing tag of `name` in `body`, just past its `>`. Claude Code closes a
+/// paste with its id, `</pasted_content id="f75a">`, so a closing tag may have attributes too.
+fn find_close_tag_end(body: &str, name: &str) -> Option<usize> {
+    let close = format!("</{name}");
+    let mut from = 0;
+    while let Some(i) = body[from..].find(&close) {
+        let at = from + i + close.len();
+        let tail = &body[at..];
+        if tail.starts_with('>') {
+            return Some(at + 1);
+        }
+        if tail.starts_with([' ', '\n', '\t', '\r'])
+            && let Some((end, _)) = find_open_tag_end(tail)
+        {
+            return Some(at + end + 1);
+        }
+        from = at;
+    }
+    None
+}
+
 pub fn strip_tagged_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -537,9 +558,8 @@ pub fn strip_tagged_blocks(text: &str) -> String {
             rest = body;
             continue;
         }
-        let close = format!("</{name}>");
-        match body.find(&close) {
-            Some(end) => rest = &body[end + close.len()..],
+        match find_close_tag_end(body, name) {
+            Some(end) => rest = &body[end..],
             None => {
                 out.push('<');
                 rest = after;
@@ -579,6 +599,26 @@ mod tests {
         assert_eq!(
             strip_tagged_blocks("<ide_opened_file path=\"a.rs\">a.rs</ide_opened_file>fix it"),
             "fix it"
+        );
+    }
+
+    #[test]
+    fn strips_a_paste_whose_closing_tag_has_its_id() {
+        // Claude Code closes a paste with the id it opened it with.
+        let t = "<pasted_content id=\"f75a\">\nthe error log\n</pasted_content id=\"f75a\"> fix the crash on startup";
+        assert_eq!(strip_tagged_blocks(t), " fix the crash on startup");
+        assert_eq!(
+            strip_tagged_blocks("<pasted_content>the log</pasted_content>fix the crash"),
+            "fix the crash"
+        );
+        // A longer name does not close the tag, so nothing is stripped.
+        let open = "<pasted_content>the log</pasted_contents> fix the crash";
+        assert_eq!(strip_tagged_blocks(open), open);
+        assert_eq!(
+            clean_text(&format!(
+                "{t}\n<pasted_content id=\"9b1c\">x</pasted_content id=\"9b1c\">"
+            )),
+            "fix the crash on startup"
         );
     }
 
