@@ -706,6 +706,14 @@ pub fn restore_queue(items: &[String]) -> std::io::Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(err),
     };
+    std::fs::write(&path, with_restored(&queued, items))
+}
+
+/// `queued` with `items` put back in front. A byte order mark at the start of `queued` is
+/// dropped: below the restored pins it would no longer be at the start, and `queue_items`
+/// would then miss the pin on its line.
+fn with_restored(queued: &str, items: &[String]) -> String {
+    let queued = queued.strip_prefix('\u{feff}').unwrap_or(queued);
     let mut text: String = items.iter().map(|i| format!("- {i}\n")).collect();
     for line in queued.split_inclusive('\n') {
         let item = line.trim().strip_prefix("- ").map(str::trim);
@@ -713,7 +721,7 @@ pub fn restore_queue(items: &[String]) -> std::io::Result<()> {
             text.push_str(line);
         }
     }
-    std::fs::write(&path, text)
+    text
 }
 
 fn git_dir(worktree: &Path) -> Option<PathBuf> {
@@ -813,6 +821,20 @@ mod tests {
             queue_items(text),
             vec!["fix the login loop", "write the release notes"]
         );
+    }
+
+    #[test]
+    fn restoring_pins_above_a_byte_order_mark_keeps_the_pin_on_its_line() {
+        let queued = "\u{feff}- a pin saved during the run\n";
+        let text = with_restored(queued, &["an older pin".to_string()]);
+        assert_eq!(
+            queue_items(&text),
+            vec!["an older pin", "a pin saved during the run"]
+        );
+        assert!(!text.contains('\u{feff}'));
+
+        let same = with_restored(queued, &["a pin saved during the run".to_string()]);
+        assert_eq!(queue_items(&same), vec!["a pin saved during the run"]);
     }
 
     #[test]
