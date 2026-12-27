@@ -14,7 +14,16 @@ pub fn expand(path: &str) -> PathBuf {
         return home();
     }
     match under_tilde(path) {
-        Some(rest) => home().join(rest.trim_start_matches(std::path::is_separator)),
+        Some(rest) => {
+            let relative = rest.trim_start_matches(std::path::is_separator);
+            if matches!(
+                Path::new(relative).components().next(),
+                Some(std::path::Component::Prefix(_))
+            ) {
+                return PathBuf::from(path);
+            }
+            home().join(relative)
+        }
         None => PathBuf::from(path),
     }
 }
@@ -764,6 +773,9 @@ mod tests {
     #[test]
     fn a_tilde_and_a_backslash_is_the_home_folder_on_windows() {
         let home = home();
+        for path in [r"~\D:\notes", r"~/D:notes"] {
+            assert_eq!(expand(path), PathBuf::from(path));
+        }
         assert_eq!(expand(r"~\notes"), home.join("notes"));
         assert_eq!(expand(r"~\notes\work"), home.join(r"notes\work"));
         assert_eq!(expand(r"~\\notes"), home.join("notes"));

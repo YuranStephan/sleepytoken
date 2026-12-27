@@ -670,7 +670,7 @@ pub fn missing_config_dir(name: &str, over: &AgentOverride) -> Option<String> {
 /// Where the first word of an agent's command is. `~/` is expanded first, as it is everywhere
 /// else in the config, so a custom agent at `~/bin/my-agent` is found (#103).
 fn command_path(bin: &str) -> Option<PathBuf> {
-    if util::is_under_home(bin) {
+    if bin != "~" && util::is_under_home(bin) {
         let path = util::expand(bin);
         return (path.is_file() && util::is_executable(&path)).then_some(path);
     }
