@@ -374,9 +374,39 @@ fn adopt_root_state(task: &Task) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The lines a fix adds to its repository's `.git/info/exclude`: sleepytoken's own folder, and the
-/// chat history and tags cache aider writes at the top of the worktree.
-const WORKTREE_EXCLUDE: [&str; 2] = [".sleepytoken/", ".aider*"];
+/// The files aider writes at the top of the folder it runs in: its chat and input history and its
+/// tags cache. Only these, at the top: a `.aider` name the agent writes elsewhere is its work.
+const AIDER_FILES: [&str; 3] = [
+    ".aider.chat.history.md",
+    ".aider.input.history",
+    ".aider.tags.cache.v*",
+];
+
+/// Adds sleepytoken's folder and aider's files to a repository's `.git/info/exclude`, each once,
+/// after the rules already there.
+fn add_excludes(info: &Path) {
+    drop(std::fs::create_dir_all(
+        info.parent().unwrap_or(Path::new(".")),
+    ));
+    let mut text = std::fs::read_to_string(info).unwrap_or_default();
+    let lines = std::iter::once(".sleepytoken/".to_string())
+        .chain(AIDER_FILES.iter().map(|name| format!("/{name}")));
+    let before = text.clone();
+    for line in lines {
+        if !text.lines().any(|l| l == line) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+    }
+    if text != before
+        && let Err(err) = std::fs::write(info, text)
+    {
+        crate::ui::fail(&format!("failed to update {}: {err}", info.display()));
+    }
+}
 
 pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
     // A continued fix is already in its worktree, on its branch.
@@ -415,29 +445,11 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
     if !task_file.is_file() {
         std::fs::write(&task_file, task_md(task))?;
     }
-    if task.branch.is_some() {
-        let exclude = task.dir.join(".git");
-        if exclude.is_file() {
-            let info = git_dir(&task.dir).map(|g| g.join("info/exclude"));
-            if let Some(info) = info {
-                drop(std::fs::create_dir_all(
-                    info.parent().unwrap_or(Path::new(".")),
-                ));
-                let mut text = std::fs::read_to_string(&info).unwrap_or_default();
-                for line in WORKTREE_EXCLUDE {
-                    if !text.lines().any(|l| l == line) {
-                        if !text.is_empty() && !text.ends_with('\n') {
-                            text.push('\n');
-                        }
-                        text.push_str(line);
-                        text.push('\n');
-                    }
-                }
-                if let Err(err) = std::fs::write(&info, text) {
-                    crate::ui::fail(&format!("failed to update {}: {err}", info.display()));
-                }
-            }
-        }
+    if task.branch.is_some()
+        && task.dir.join(".git").is_file()
+        && let Some(git) = git_dir(&task.dir)
+    {
+        add_excludes(&git.join("info/exclude"));
     }
     if task.branch.is_none() && !task.dir.join(".git").exists() && util::which("git").is_some() {
         let ok = util::run_capture(
@@ -456,11 +468,15 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
                 task.dir.join(".git/info/exclude"),
                 // `target/` only at the top, since a nested `src/target/` can be source; the
                 // others are generated wherever they are.
-                ".sleepytoken/\n.aider*\nnode_modules/\n/target/\n.venv/\n__pycache__/\n",
+                ".sleepytoken/\nnode_modules/\n/target/\n.venv/\n__pycache__/\n",
             )
         {
             crate::ui::fail(&format!("failed to write .git/info/exclude: {err}"));
         }
+    }
+    // A build folder made before aider's lines were added gets them when it is continued.
+    if task.branch.is_none() && task.dir.join(".git").is_dir() {
+        add_excludes(&task.dir.join(".git/info/exclude"));
     }
     Ok(())
 }
@@ -531,6 +547,14 @@ pub fn checkpoint(dir: &Path, message: &str) -> Checkpoint {
         return Checkpoint::Failed;
     };
     if !add.ok {
+        return Checkpoint::Failed;
+    }
+    // Aider's files are taken back out even where the repository's own `.gitignore` lets them in,
+    // which outranks `.git/info/exclude`. Resetting them to HEAD keeps any the repository tracks.
+    let mut reset = vec!["reset".to_string(), "-q".into(), "--".into()];
+    reset.extend(AIDER_FILES.iter().map(|name| format!(":(top){name}")));
+    let reset: Vec<&str> = reset.iter().map(String::as_str).collect();
+    if !git(dir, &reset).is_some_and(|o| o.ok) {
         return Checkpoint::Failed;
     }
     let Some(diff) = git(dir, &["diff", "--cached", "--shortstat"]) else {
@@ -1246,18 +1270,21 @@ mod tests {
         assert!(fix.branch.is_some());
         let mut build = pinned("Build a thing", "", &night, &[]);
         prepare(&mut build, "2026-12-09").unwrap();
-        if !build.dir.join(".git").exists() {
-            return;
-        }
+        assert!(
+            build.dir.join(".git").is_dir(),
+            "build preparation did not create a Git repository"
+        );
         for dir in [&fix.dir, &build.dir] {
-            std::fs::write(dir.join(".aider.chat.history.md"), "# aider chat\n").unwrap();
-            std::fs::create_dir_all(dir.join(".aider.tags.cache.v4")).unwrap();
-            std::fs::write(dir.join(".aider.tags.cache.v4/cache.db"), "x").unwrap();
+            write_aider_files(dir);
             std::fs::write(dir.join("made.txt"), "made\n").unwrap();
             assert!(matches!(checkpoint(dir, "run 1"), Checkpoint::Saved(_)));
-            let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
-            assert!(files.stdout.contains("made.txt"), "{}", files.stdout);
-            assert!(!files.stdout.contains(".aider"), "{}", files.stdout);
+            let files = committed(dir);
+            assert!(files.contains("made.txt"), "{files}");
+            // A `.aider` name below the top is the agent's own work.
+            assert!(files.contains("docs/.aider-notes.md"), "{files}");
+            assert!(!files.contains(".aider.chat"), "{files}");
+            assert!(!files.contains(".aider.input"), "{files}");
+            assert!(!files.contains(".aider.tags"), "{files}");
         }
         // Preparing another fix does not add the lines twice.
         let mut again = pinned("Fix other", "", &night, &[]);
@@ -1265,7 +1292,76 @@ mod tests {
         again.repo = Some(repo.clone());
         prepare(&mut again, "2026-12-09").unwrap();
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
-        assert_eq!(exclude.lines().filter(|l| *l == ".aider*").count(), 1);
+        for line in [
+            ".sleepytoken/",
+            "/.aider.chat.history.md",
+            "/.aider.tags.cache.v*",
+        ] {
+            assert_eq!(exclude.lines().filter(|l| *l == line).count(), 1, "{line}");
+        }
+    }
+
+    fn write_aider_files(dir: &Path) {
+        std::fs::write(dir.join(".aider.chat.history.md"), "# aider chat\n").unwrap();
+        std::fs::write(dir.join(".aider.input.history"), "> fix it\n").unwrap();
+        std::fs::create_dir_all(dir.join(".aider.tags.cache.v4")).unwrap();
+        std::fs::write(dir.join(".aider.tags.cache.v4/cache.db"), "x").unwrap();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/.aider-notes.md"), "notes\n").unwrap();
+    }
+
+    fn committed(dir: &Path) -> String {
+        git(dir, &["show", "--name-only", "--format=", "HEAD"])
+            .unwrap()
+            .stdout
+    }
+
+    #[test]
+    fn aider_files_stay_out_when_the_repository_gitignore_lets_them_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q"]).is_some_and(|o| o.ok));
+        std::fs::write(repo.join(".gitignore"), "!.aider*\n").unwrap();
+        assert!(git(&repo, &["add", "-A"]).is_some_and(|o| o.ok));
+        assert!(git(&repo, &["commit", "-q", "-m", "init"]).is_some_and(|o| o.ok));
+
+        let night = tmp.path().join("2026-12-09");
+        let mut fix = pinned("Fix bug", "", &night, &[]);
+        fix.kind = "fix".into();
+        fix.repo = Some(repo.clone());
+        prepare(&mut fix, "2026-12-09").unwrap();
+        write_aider_files(&fix.dir);
+        std::fs::write(fix.dir.join("made.txt"), "made\n").unwrap();
+        assert!(matches!(
+            checkpoint(&fix.dir, "run 1"),
+            Checkpoint::Saved(_)
+        ));
+        let files = committed(&fix.dir);
+        assert!(files.contains("made.txt"), "{files}");
+        assert!(!files.contains(".aider.chat"), "{files}");
+        assert!(!files.contains(".aider.tags"), "{files}");
+        let gitignore = std::fs::read_to_string(fix.dir.join(".gitignore")).unwrap();
+        assert_eq!(gitignore.trim_end(), "!.aider*");
+    }
+
+    #[test]
+    fn continuing_an_older_build_adds_the_aider_lines_and_keeps_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let night = tmp.path().join("2026-12-09");
+        let mut build = pinned("Build a thing", "", &night, &[]);
+        prepare(&mut build, "2026-12-09").unwrap();
+        let info = build.dir.join(".git/info/exclude");
+        // The rules a build folder got before aider's lines were added.
+        let old = ".sleepytoken/\nnode_modules/\n/target/\n.venv/\n__pycache__/\n";
+        std::fs::write(&info, old).unwrap();
+        prepare(&mut build, "2026-12-10").unwrap();
+        let exclude = std::fs::read_to_string(&info).unwrap();
+        assert!(exclude.starts_with(old), "{exclude}");
+        assert!(
+            exclude.lines().any(|l| l == "/.aider.chat.history.md"),
+            "{exclude}"
+        );
         assert_eq!(exclude.lines().filter(|l| *l == ".sleepytoken/").count(), 1);
     }
 
