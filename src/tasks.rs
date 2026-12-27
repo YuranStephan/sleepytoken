@@ -374,6 +374,10 @@ fn adopt_root_state(task: &Task) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The lines a fix adds to its repository's `.git/info/exclude`: sleepytoken's own folder, and the
+/// chat history and tags cache aider writes at the top of the worktree.
+const WORKTREE_EXCLUDE: [&str; 2] = [".sleepytoken/", ".aider*"];
+
 pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
     // A continued fix is already in its worktree, on its branch.
     let continued_fix = task.kind == "fix" && task.branch.is_some();
@@ -420,11 +424,14 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
                     info.parent().unwrap_or(Path::new(".")),
                 ));
                 let mut text = std::fs::read_to_string(&info).unwrap_or_default();
-                if !text.lines().any(|l| l == ".sleepytoken/") {
-                    if !text.is_empty() && !text.ends_with('\n') {
+                for line in WORKTREE_EXCLUDE {
+                    if !text.lines().any(|l| l == line) {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(line);
                         text.push('\n');
                     }
-                    text.push_str(".sleepytoken/\n");
                 }
                 if let Err(err) = std::fs::write(&info, text) {
                     crate::ui::fail(&format!("failed to update {}: {err}", info.display()));
@@ -449,7 +456,7 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
                 task.dir.join(".git/info/exclude"),
                 // `target/` only at the top, since a nested `src/target/` can be source; the
                 // others are generated wherever they are.
-                ".sleepytoken/\nnode_modules/\n/target/\n.venv/\n__pycache__/\n",
+                ".sleepytoken/\n.aider*\nnode_modules/\n/target/\n.venv/\n__pycache__/\n",
             )
         {
             crate::ui::fail(&format!("failed to write .git/info/exclude: {err}"));
@@ -1219,6 +1226,47 @@ mod tests {
             t2.branch.as_deref(),
             Some("sleepytoken/2026-12-09-fix-bug-2")
         );
+    }
+
+    #[test]
+    fn aider_files_stay_out_of_checkpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q"]).is_some_and(|o| o.ok));
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        assert!(git(&repo, &["add", "-A"]).is_some_and(|o| o.ok));
+        assert!(git(&repo, &["commit", "-q", "-m", "init"]).is_some_and(|o| o.ok));
+
+        let night = tmp.path().join("2026-12-09");
+        let mut fix = pinned("Fix bug", "", &night, &[]);
+        fix.kind = "fix".into();
+        fix.repo = Some(repo.clone());
+        prepare(&mut fix, "2026-12-09").unwrap();
+        assert!(fix.branch.is_some());
+        let mut build = pinned("Build a thing", "", &night, &[]);
+        prepare(&mut build, "2026-12-09").unwrap();
+        if !build.dir.join(".git").exists() {
+            return;
+        }
+        for dir in [&fix.dir, &build.dir] {
+            std::fs::write(dir.join(".aider.chat.history.md"), "# aider chat\n").unwrap();
+            std::fs::create_dir_all(dir.join(".aider.tags.cache.v4")).unwrap();
+            std::fs::write(dir.join(".aider.tags.cache.v4/cache.db"), "x").unwrap();
+            std::fs::write(dir.join("made.txt"), "made\n").unwrap();
+            assert!(matches!(checkpoint(dir, "run 1"), Checkpoint::Saved(_)));
+            let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+            assert!(files.stdout.contains("made.txt"), "{}", files.stdout);
+            assert!(!files.stdout.contains(".aider"), "{}", files.stdout);
+        }
+        // Preparing another fix does not add the lines twice.
+        let mut again = pinned("Fix other", "", &night, &[]);
+        again.kind = "fix".into();
+        again.repo = Some(repo.clone());
+        prepare(&mut again, "2026-12-09").unwrap();
+        let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.lines().filter(|l| *l == ".aider*").count(), 1);
+        assert_eq!(exclude.lines().filter(|l| *l == ".sleepytoken/").count(), 1);
     }
 
     #[test]
