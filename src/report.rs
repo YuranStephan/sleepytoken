@@ -335,6 +335,9 @@ pub fn write(
             }
         }
         s.push('\n');
+        if cfg!(windows) && t.branch.is_some() && t.repo.is_some() {
+            s.push_str("Use PowerShell 7 for Keep and Discard.\n\n");
+        }
         match (&t.branch, &t.repo) {
             (Some(b), Some(repo)) => s.push_str(&format!(
                 "Keep: `git -C {repo} log {b}` and merge it yourself (its checkpoint commits skipped your `pre-commit` and `commit-msg` hooks, so run those checks before you merge) · Continue: `sleepytoken pin \"continue {task}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`, and after your last fix there delete the `.sleepytoken/` line from its `.git/info/exclude`\n",

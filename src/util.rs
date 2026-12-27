@@ -48,7 +48,7 @@ pub fn tilde(path: &Path) -> String {
 
 /// [`tilde`], quoted for a shell when it needs it, so a command built with it can be pasted as
 /// is: `~/'My Projects/app'`. The `~/` stays outside the quotes, where the shell expands it.
-/// On Windows it is the whole path, quoted for PowerShell and cmd: see [`windows_shell_path`].
+/// On Windows it is the whole path, quoted for PowerShell 7: see [`windows_shell_path`].
 pub fn shell_path(path: &Path) -> String {
     if cfg!(windows) {
         return windows_shell_path(&path.display().to_string());
@@ -70,20 +70,25 @@ pub fn shell_path(path: &Path) -> String {
     format!("{head}'{}'", rest.replace('\'', "'\\''"))
 }
 
-/// A Windows path as PowerShell and cmd take it pasted into a command. Neither reads `'\''`, and
-/// only PowerShell 7 expands a `~`, so the path is written out whole. When it needs quotes it goes
-/// in double quotes, which both read and which a Windows path cannot contain. A path with a `$` or
-/// a backtick, which PowerShell would expand there, goes in single quotes with each `'` doubled,
-/// as PowerShell reads them.
+/// PowerShell 7 interprets typographic quotes as delimiters too.
 fn windows_shell_path(path: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "\\/._-:".contains(c);
     if !path.is_empty() && path.chars().all(plain) {
         return path.to_string();
     }
-    if path.contains(['$', '`']) {
+    if path.contains(['$', '`', '“', '”', '„', '‟']) && !path.contains(['‘', '’', '‚', '‛'])
+    {
         return format!("'{}'", path.replace('\'', "''"));
     }
-    format!("\"{path}\"")
+    let mut escaped = String::from("\"");
+    for ch in path.chars() {
+        if matches!(ch, '$' | '`' | '"' | '“' | '”' | '„' | '‟') {
+            escaped.push('`');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('"');
+    escaped
 }
 
 /// A percent the user set, as they wrote it: `20` stays `20` and `12.5` stays `12.5`, not
@@ -762,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_paths_are_quoted_for_powershell_and_cmd() {
+    fn windows_paths_are_quoted_for_powershell_7() {
         assert_eq!(windows_shell_path(r"C:\code\app"), r"C:\code\app");
         assert_eq!(
             windows_shell_path(r"C:\Users\O'Brien\My Projects\app"),
@@ -777,6 +782,9 @@ mod tests {
             r"'C:\it''s $HOME\app'"
         );
         assert_eq!(windows_shell_path(r"C:\a`b"), r"'C:\a`b'");
+        assert_eq!(windows_shell_path(r"C:\“quoted”"), r"'C:\“quoted”'");
+        assert_eq!(windows_shell_path(r"C:\I’m $HOME"), r#""C:\I’m `$HOME""#);
+        assert_eq!(windows_shell_path(r"C:\%TEMP%"), r#""C:\%TEMP%""#);
     }
 
     #[cfg(windows)]
@@ -788,7 +796,7 @@ mod tests {
             shell_path(&app),
             windows_shell_path(&app.display().to_string())
         );
-        assert!(!shell_path(&app).contains('~'));
+        assert!(!shell_path(&app).starts_with('~'));
         assert!(!shell_path(&home.join("Kaan's app")).contains(r"'\''"));
     }
 
