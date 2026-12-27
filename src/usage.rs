@@ -1175,6 +1175,16 @@ mod tests {
         let usage = claude_json(&full, now).unwrap();
         assert_eq!(usage.weekly_left_percent, Some(0.0));
         assert_eq!(usage.blocked_until, Some(next_year));
+
+        // The printed year is the one used: the next Jan 2 from Dec 27, 2026 is in 2027, so a
+        // reset that says 2028 is read as 2028, not as the next Jan 2.
+        let later = full.replace("Jan 2, 2027", "Jan 2, 2028");
+        let printed_year = chrono_tz::America::New_York
+            .with_ymd_and_hms(2028, 1, 2, 11, 0, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        let usage = claude_json(&later, now).unwrap();
+        assert_eq!(usage.blocked_until, Some(printed_year));
     }
 
     #[test]
