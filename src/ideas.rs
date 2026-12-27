@@ -52,6 +52,28 @@ pub fn starts_like_idea(line: &str) -> bool {
     marker_label(line) == Some(true)
 }
 
+/// `line` without the `**` or `__` around its idea label, as Markdown shows it: `**Later:** add
+/// device profiles` reads `Later: add device profiles`, and `**Next: test the login.** Then the
+/// rest` reads `Next: test the login. Then the rest`. Only a pair that opens the line and wraps a
+/// label is taken out; other emphasis in the line stays.
+pub fn without_label_emphasis(line: &str) -> Cow<'_, str> {
+    let Some(open) = ["**", "__"].into_iter().find(|d| line.starts_with(d)) else {
+        return Cow::Borrowed(line);
+    };
+    if !starts_like_idea(line) {
+        return Cow::Borrowed(line);
+    }
+    let inner = &line[open.len()..];
+    match inner.find(open) {
+        Some(close) if close > 0 => Cow::Owned(format!(
+            "{}{}",
+            &inner[..close],
+            &inner[close + open.len()..]
+        )),
+        _ => Cow::Borrowed(line),
+    }
+}
+
 pub fn bare_label(line: &str) -> bool {
     marker_label(line) == Some(false)
 }
@@ -634,6 +656,29 @@ mod tests {
         assert!(starts_like_idea("2) Idea: a menu bar app"));
         assert!(starts_like_idea("Next steps - ship it"));
         assert!(!starts_like_idea("Next steps:"));
+        assert_eq!(
+            without_label_emphasis("**Later:** device profiles"),
+            "Later: device profiles"
+        );
+        assert_eq!(
+            without_label_emphasis("**Next: test the login.** Then the rest"),
+            "Next: test the login. Then the rest"
+        );
+        assert_eq!(without_label_emphasis("__Idea:__ a menu"), "Idea: a menu");
+        assert_eq!(
+            without_label_emphasis("**TODO**: write it"),
+            "TODO: write it"
+        );
+        // Emphasis that is not around a label, or never closes, stays.
+        assert_eq!(
+            without_label_emphasis("**Bold** words: TODO later"),
+            "**Bold** words: TODO later"
+        );
+        assert_eq!(without_label_emphasis("**TODO: open"), "**TODO: open");
+        assert_eq!(
+            without_label_emphasis("TODO: keep **this** bold"),
+            "TODO: keep **this** bold"
+        );
         assert!(!starts_like_idea("**TODO:**"));
         assert!(!starts_like_idea("Traces are examined later with the CLI:"));
         // A dash after a marker word counts only with a space after it: `Next-gen` and
