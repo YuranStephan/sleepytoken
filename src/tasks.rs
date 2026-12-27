@@ -384,28 +384,40 @@ const AIDER_FILES: [&str; 3] = [
 
 /// Adds sleepytoken's folder and aider's files to a repository's `.git/info/exclude`, each once,
 /// after the rules already there.
-fn add_excludes(info: &Path) {
-    drop(std::fs::create_dir_all(
-        info.parent().unwrap_or(Path::new(".")),
-    ));
-    let mut text = std::fs::read_to_string(info).unwrap_or_default();
-    let lines = std::iter::once(".sleepytoken/".to_string())
-        .chain(AIDER_FILES.iter().map(|name| format!("/{name}")));
-    let before = text.clone();
-    for line in lines {
-        if !text.lines().any(|l| l == line) {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
+fn add_excludes(info: &Path, build: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(info.parent().unwrap_or(Path::new(".")))?;
+    let before = match std::fs::read_to_string(info) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err),
+    };
+    let mut added = String::new();
+    for line in std::iter::once(".sleepytoken/".to_string())
+        .chain(AIDER_FILES.iter().map(|name| format!("/{name}")))
+        .chain(
+            ["node_modules/", "/target/", ".venv/", "__pycache__/"]
+                .into_iter()
+                .filter(|_| build)
+                .map(String::from),
+        )
+    {
+        if !before.lines().any(|l| l == line) {
+            if added.is_empty() && !before.is_empty() && !before.ends_with('\n') {
+                added.push('\n');
             }
-            text.push_str(&line);
-            text.push('\n');
+            added.push_str(&line);
+            added.push('\n');
         }
     }
-    if text != before
-        && let Err(err) = std::fs::write(info, text)
-    {
-        crate::ui::fail(&format!("failed to update {}: {err}", info.display()));
+    if !added.is_empty() {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(info)?
+            .write_all(added.as_bytes())?;
     }
+    Ok(())
 }
 
 pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
@@ -445,11 +457,14 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
     if !task_file.is_file() {
         std::fs::write(&task_file, task_md(task))?;
     }
-    if task.branch.is_some()
-        && task.dir.join(".git").is_file()
-        && let Some(git) = git_dir(&task.dir)
-    {
-        add_excludes(&git.join("info/exclude"));
+    if task.branch.is_some() && task.dir.join(".git").is_file() {
+        let git = git_dir(&task.dir).ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not find the Git directory for {}",
+                task.dir.display()
+            )
+        })?;
+        add_excludes(&git.join("info/exclude"), false)?;
     }
     if task.branch.is_none() && !task.dir.join(".git").exists() && util::which("git").is_some() {
         let ok = util::run_capture(
@@ -460,23 +475,15 @@ pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
             Duration::from_secs(20),
         )
         .is_some_and(|o| o.ok);
-        // Dependency and build folders are left out of the checkpoints: an agent that installs
-        // packages before it writes a .gitignore would otherwise commit them, and a `git add`
-        // that long is killed at its time limit with its index.lock left behind.
-        if ok
-            && let Err(err) = std::fs::write(
-                task.dir.join(".git/info/exclude"),
-                // `target/` only at the top, since a nested `src/target/` can be source; the
-                // others are generated wherever they are.
-                ".sleepytoken/\nnode_modules/\n/target/\n.venv/\n__pycache__/\n",
-            )
-        {
-            crate::ui::fail(&format!("failed to write .git/info/exclude: {err}"));
+        if !ok {
+            anyhow::bail!(
+                "could not initialize the build repository in {}",
+                task.dir.display()
+            );
         }
     }
-    // A build folder made before aider's lines were added gets them when it is continued.
     if task.branch.is_none() && task.dir.join(".git").is_dir() {
-        add_excludes(&task.dir.join(".git/info/exclude"));
+        add_excludes(&task.dir.join(".git/info/exclude"), true)?;
     }
     Ok(())
 }
@@ -808,6 +815,15 @@ fn task_md(task: &Task) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exclude_read_errors_never_replace_the_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("exclude");
+        std::fs::write(&path, [0xff, 0x0a]).unwrap();
+        assert!(super::add_excludes(&path, true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0x0a]);
+    }
+
     #[test]
     fn a_pin_for_a_repository_is_a_fix_in_it() {
         let repo = tempfile::tempdir().unwrap();
