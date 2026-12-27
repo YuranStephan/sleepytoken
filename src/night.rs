@@ -874,7 +874,24 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     }
 
     for t in &mut task_list {
-        tasks::prepare(t, &date)?;
+        // Nothing has started yet, so a task that cannot be set up puts the night's pins back in
+        // the queue instead of taking them down with it.
+        if let Err(err) = tasks::prepare(t, &date) {
+            if let Err(e) = tasks::restore_queue(&queued) {
+                bail!(
+                    "{err:#}\ncould not put the pinned tasks back in {}: {e}\npin them again: {}",
+                    queue_path().display(),
+                    pins.join(" | ")
+                );
+            }
+            if queued.is_empty() {
+                return Err(err);
+            }
+            bail!(
+                "{err:#}\n{} back in the queue",
+                report::count(queued.len(), "pinned task is", "pinned tasks are")
+            );
+        }
         let detail = if t.kind == "fix" {
             format!("· fix on branch {}", t.branch.as_deref().unwrap_or("?"))
         } else {

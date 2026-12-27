@@ -223,6 +223,40 @@ fn a_night_keeps_pins_past_max_tasks() {
     );
 }
 
+#[test]
+fn a_task_that_cannot_be_set_up_puts_the_pins_back() {
+    let (_tmp, root, config) = setup();
+    std::fs::write(root.join("notes/ideas.md"), "").unwrap();
+    // A task folder to continue whose `.sleepytoken` is a file, so its state folder cannot be
+    // made when the night sets the task up.
+    let old = root.join("old task");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("TASK.md"), "# Old task\n\nKind: build\n").unwrap();
+    std::fs::write(old.join(".sleepytoken"), "").unwrap();
+    let queue = format!(
+        "- continue {}\n- write a haiku about tokens\n",
+        old.display()
+    );
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    std::fs::write(root.join("state/queue.md"), &queue).unwrap();
+
+    let out = sleepytoken(&root, &config)
+        .args(["run", "--for", "3m", "--agents", "steady", "--out"])
+        .arg(root.join("nights"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("state/queue.md")).unwrap(),
+        queue
+    );
+    assert!(
+        stderr.contains("2 pinned tasks are back in the queue"),
+        "{stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pin_queued_twice_runs_once_under_max_tasks_and_one_copy_waits() {
