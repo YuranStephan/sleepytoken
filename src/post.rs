@@ -164,6 +164,12 @@ mod tests {
         let hint = gh_install();
         assert_eq!(hint.contains("brew"), cfg!(target_os = "macos"), "{hint}");
         assert_eq!(hint.contains("winget"), cfg!(windows), "{hint}");
+        if !cfg!(any(target_os = "macos", windows)) {
+            assert!(
+                hint.contains("https://github.com/cli/cli#installation"),
+                "{hint}"
+            );
+        }
     }
 
     #[test]
