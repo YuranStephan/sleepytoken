@@ -64,7 +64,27 @@ pub fn without_label_emphasis(line: &str) -> Cow<'_, str> {
         return Cow::Borrowed(line);
     }
     let inner = &line[open.len()..];
-    match inner.find(open) {
+    let mut ticks = 0;
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while bytes.get(i) == Some(&b'`') {
+                i += 1;
+            }
+            if ticks == 0 {
+                ticks = i - start;
+            } else if ticks == i - start {
+                ticks = 0;
+            }
+        } else if ticks == 0 && bytes[i..].starts_with(open.as_bytes()) {
+            break;
+        } else {
+            i += 1;
+        }
+    }
+    match (i < bytes.len()).then_some(i) {
         Some(close) if close > 0 => Cow::Owned(format!(
             "{}{}",
             &inner[..close],
@@ -675,6 +695,14 @@ mod tests {
             "**Bold** words: TODO later"
         );
         assert_eq!(without_label_emphasis("**TODO: open"), "**TODO: open");
+        assert_eq!(
+            without_label_emphasis("**TODO: support `**/*.rs` globs**"),
+            "TODO: support `**/*.rs` globs"
+        );
+        assert_eq!(
+            without_label_emphasis("__Idea: show ``a_`__b``__"),
+            "Idea: show ``a_`__b``"
+        );
         assert_eq!(
             without_label_emphasis("TODO: keep **this** bold"),
             "TODO: keep **this** bold"
